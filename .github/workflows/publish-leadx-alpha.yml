@@ -23,5 +23,7 @@ jobs:
           wheel=leadx-0.6.0a1-py3-none-any.whl
           curl --fail --silent --show-error --location --retry 3 "https://github.com/ponsatangput/leadx/releases/download/v0.6.0-alpha.1/$wheel" -o "dist/$wheel"
           echo "af256694542dd35de8000401ea7957022e2e228ee9a5d0ad7f5bf5cc4ae5b42f  dist/$wheel" | sha256sum --check
-      - name: Publish the alpha wheel to PyPI
-        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086
+      - name: Set up uv
+        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78
+      - name: Publish alpha via short-lived PyPI authorization
+        run: uv publish --trusted-publishing always dist/leadx-0.6.0a1-py3-none-any.whl
