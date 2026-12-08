@@ -1,5 +1,7 @@
 # leadx — Fast LSH Ensemble Classifier
 
+> **รุ่นทดลองแบบเลือกเปิด (0.6.0a1):** `leadx.preview.MultiViewBackbone` ใช้เวกเตอร์ 12/6/6 ซ้ำได้หลายโจทย์ PU ดู [คู่มือและข้อจำกัด](RELEASE-PREVIEW.md) ค่าเริ่มต้นและการถอนคำกล่าวอ้างเดิมใน v0.5.0 ไม่เปลี่ยน
+
 > **LEAD** = **L**SH **E**nsemble **A**pproximate **D**ensity
 
 Fast classification บนข้อมูลขนาดใหญ่ (ระดับ 10M rows) ด้วย **Locality-Sensitive Hashing (LSH)** + **seed-based bucket scoring** — เหมาะกับงาน lead scoring / PU ranking ที่มี positive ยืนยันไม่กี่ตัวแต่ข้อมูลมหาศาล

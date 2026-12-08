@@ -1,5 +1,7 @@
 # LeadX
 
+> **Opt-in Research Preview (0.6.0a1):** `leadx.preview.MultiViewBackbone` reuses a 12/6/6 feature-group backbone across PU tasks. See the [preview guide](RELEASE-PREVIEW.md). Existing estimator defaults and the v0.5.0 benchmark retraction are unchanged.
+
 [![PyPI](https://img.shields.io/pypi/v/leadx.svg)](https://pypi.org/project/leadx/)
 [![CI](https://github.com/ponsatangput/leadx/actions/workflows/test.yml/badge.svg)](https://github.com/ponsatangput/leadx/actions/workflows/test.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
