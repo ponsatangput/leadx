@@ -4,35 +4,37 @@
 [![CI](https://github.com/ponsatangput/leadx/actions/workflows/test.yml/badge.svg)](https://github.com/ponsatangput/leadx/actions/workflows/test.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-**Rare-event retrieval from a handful of confirmed positives** — an LSH /
-random-projection-tree ensemble with density-ratio scoring and a reusable
-hashing backbone. Pure batch operations (NumPy + Polars); validated up to
-10M rows on a laptop.
+**Find rare events in millions of unlabeled records using just a small set of confirmed positives.**
 
-> **Status: v0.5 research preview.** This library ships with an unusually
-> adversarial benchmark suite: every performance claim links to a raw CSV
-> artifact, paired per-draw analysis is used instead of ratio-of-medians, and
-> the docs list what has **not** been proven yet. Headline accuracy results
-> are labeled *preliminary* until pre-registered multi-dataset validation
-> lands (planned for v0.2). Read [`outputs/`](outputs/README.md) before
-> quoting any number.
+LeadX is an open-source Python library for fraud investigation, customer discovery and lead expansion. It turns confirmed examples into ranked review queues using locality-sensitive hashing (LSH), random-projection trees and density-ratio scoring.
 
-Full documentation is currently in Thai — see **[README.th.md](README.th.md)**
-and **[DESIGN_NOTES.md](DESIGN_NOTES.md)** (design history including every
-measured-and-rejected idea). English translation is in progress.
+### Why LeadX?
 
-## The problem it targets
+- **Start with confirmed positives.** No labeled-negative set is needed in positive-unlabeled (PU) mode.
+- **Build once, reuse many times.** Hash the population once; construct a new task head from a different set of seeds without rebuilding the backbone.
+- **Scale on ordinary hardware.** Stream large feature tables and retain only the shortlist, rather than loading the entire population into memory.
+- **Works alongside existing models.** Use LeadX as a standalone retrieval stage or as a candidate generator for an existing classifier.
 
-You have millions of unlabeled rows and only a few *confirmed* positives
-(fraud cases an analyst verified, customers who actually converted, leads that
-closed). You want a ranked review queue. Standard supervised training does not
-apply directly without labeled negatives; PU conversions of strong learners
-degrade sharply when confirmed seeds number in the tens.
+### Performance at a glance
 
-LeadX scores each hash bucket by a smoothed density ratio
-`lift = P(bucket | seeds) / P(bucket | population)` averaged across K tables —
-an approximate soft-kNN that is naturally positive-unlabeled and
-imbalance-invariant (the class prior never enters the formula).
+| Measured workload | Result |
+|---|---|
+| Build reusable backbone, 10M rows × 100 features | 51 seconds once |
+| Construct a new task head on that backbone | ~0.04 seconds per task |
+| Score the full cached population | ~31 seconds per task |
+| Stream 10M rows × 150 features from Parquet | 11.3 GB → 1.9 GB peak RSS; 2.5× faster than whole-table scoring, identical scores |
+
+These are measured laptop benchmarks, not hardware-independent guarantees. See [backbone benchmark](outputs/SCALE_VALIDATION_REPORT.md) and [streaming benchmark](outputs/STREAMING_SCALE_REPORT.md).
+
+**Research preview (v0.5).** The strongest demonstrated advantage is efficient retrieval and reuse. Ranking quality depends on the dataset and seed regime; [benchmark results](#benchmarks-and-evidence) show where LeadX wins and where alternatives are stronger.
+
+## How it works
+
+A confirmed positive seed signals a region of interest. LeadX maps observations into multiple hash tables and assigns each bucket a smoothed density ratio:
+
+`lift = P(bucket | confirmed positives) / P(bucket | population)`
+
+Aggregating lift across tables creates an approximate soft-nearest-neighbour ranking. Bucket lookup and batch operations make the resulting architecture lightweight, and the cached geometry can be shared across different tasks.
 
 ## Install
 
@@ -40,11 +42,9 @@ imbalance-invariant (the class prior never enters the formula).
 pip install leadx
 ```
 
-## Fraud / extreme-imbalance quickstart
+## Quickstart: rare-event retrieval
 
-The regime this is built for: millions of rows, a few thousand **confirmed**
-frauds, everything else unlabeled, and a review team that can only look at the
-top fraction of a queue.
+For a large unlabeled population, a small set of confirmed cases and a limited review budget:
 
 ```python
 from leadx import LeadXClassifier
@@ -75,13 +75,7 @@ m.fit(X_week1, y_week1, eval_set=(X_week2, y_week2),
       eval_metric="recall@1000")     # also: recall@0.5%, precision@K, pr_auc, f1
 ```
 
-Already running XGBoost? The measured best use is a **cascade**, not a
-replacement — LeadX shortlists the whole population cheaply, XGBoost re-ranks
-the shortlist (+22.5% Recall@0.1%, 6/6 folds at 1:1,000; see
-[`COMBINER_REPORT.md`](outputs/COMBINER_REPORT.md)). That comparison used an
-untuned XGBoost, so treat the gain as an upper bound until it is re-run against
-a tuned one — the cascade's scaling benefit (XGBoost scores only the shortlist)
-does not depend on it:
+Already running XGBoost? Try a **cascade**: LeadX shortlists the population and XGBoost re-ranks the candidates. An exploratory benchmark improved Recall@0.1% by 22.5% (6/6 folds at 1:1,000) against an untuned XGBoost; the accuracy gain is not yet established against a tuned model. The architectural benefit is that the second-stage classifier only scores the shortlist ([report](outputs/COMBINER_REPORT.md)).
 
 ```python
 cand  = m.review_queue(X_next, k=10 * budget)          # LeadX over everything
@@ -132,38 +126,13 @@ Two things that bite at this size:
 - `sample_weight` weights the confirmed positives (the numerator); the
   background population still counts one row each.
 
-## Quickstart — XGBoost-shaped API (recommended)
-
-```python
-from leadx import LeadXClassifier
-
-m = LeadXClassifier(profile="rare_pu")     # measured flagship config
-m.fit(X, y)                                # y = 1 confirmed positive, 0 UNLABELED
-                                           # X: pandas / polars / numpy / pyarrow
-scores = m.predict_proba(X_next_week)[:, 1]
-queue  = m.review_queue(X_next_week, frac=0.001)   # indices to investigate
-```
-
-`y == 0` means **unlabeled, not negative** — the whole of `X` becomes the
-background population (the positive-unlabeled setting fraud and lead problems
-actually live in). Pass `task="two_class"` when zeros are confirmed negatives.
-
-For a *temporal* problem, select the configuration on a later window rather than
-by random cross-validation:
-
-```python
-m.fit(X_week1, y_week1, eval_set=(X_week2, y_week2),
-      param_grid={"n_bits": [8, 10, 12], "engine": ["hyperplane", "rpforest"]},
-      eval_metric="recall@0.5%")
-```
-
 Other conveniences: `predict`, `decision_function` (raw lift — use this for
 cascades/ensembles), `feature_importances_`, `save_model`/`load_model`,
 `get_params`/`set_params` (works inside scikit-learn pipelines), and
 `background_policy="frozen"|"refresh"` to choose whether the density denominator
 is fixed at fit time or re-estimated from each scored batch.
 
-## Quickstart — core API (explicit PU contract)
+## Core API
 
 ```python
 import polars as pl
@@ -177,7 +146,7 @@ clf.fit(X_confirmed_positives, background=X_population)
 scores = clf.score_samples(X_population)   # ranked review queue
 ```
 
-## Quickstart — build once, many tasks
+## Build once, many tasks
 
 ```python
 from leadx import LeadXBackbone
@@ -196,82 +165,28 @@ task-head construction ~0.04s per task, full-population scoring ~31s per task.
 Task-head cost is the reuse win; end-to-end totals depend on scoring volume —
 see [`outputs/SCALE_VALIDATION_REPORT.md`](outputs/SCALE_VALIDATION_REPORT.md).
 
-## When to use it (honest version)
+## Where LeadX fits
 
-| Situation | Use LeadX? |
+| Use case | What LeadX offers |
 |---|---|
-| ~20 confirmed positives, millions unlabeled, need a review queue | **Unconfirmed** — the original fixed-split +20.4% PR-AUC edge over linear PU shrank to **+1.8% [−8.5%, +9.3%]** against an envelope including Bagging-SVM across 5 new Criteo splits. Recall@0.5% was +3.7% [−1.0%, +11.9%] |
-| Hundreds of confirmed positives | Probably not — linear/bagged PU baselines catch up (+1.7%, CI crosses zero at 100 seeds) |
-| Many labelings over one population, task-head cost is the bottleneck | Yes (architecture) — frozen backbone gives ~ms task heads; accuracy parity with linear PU, not a win |
-| **Ultra-extreme imbalance (~1:10,000) in PU mode** | ⚠️ **Revised in v0.5.** The earlier "+325% PR over XGBoost-PU (9/9)" was measured against a fixed XGBoost config (depth 6, balanced `scale_pos_weight`) that **collapses** at this imbalance — tuning it by seed cross-validation alone lifts it +326% on Criteo. Against tuned XGBoost-PU, default LeadX **loses on Criteo 1:10,000** (−10.3% PR, 0/5) and wins on IEEE fraud 0.1–0.3% and Home Credit 1% (+20% to +45% median PR, 3/5–5/5). The "+240% over full-label XGBoost" used the same untuned config and has not been re-run. A strong linear-PU baseline still ties or edges LeadX on Criteo ([§8j](DESIGN_NOTES.md)) |
-| Rare positives, accuracy first, per-task fit acceptable | 🧪 **Experimental — failed its shipping gate.** *Learned partitions* (PU random-forest leaves as buckets, scored with LeadX's lift). Prototype vs tuned XGBoost-PU: +32.5% PR-AUC pooled (17/20). The library implementation, re-measured on fresh draws: **+24.2% pooled (17/20)** — IEEE fraud 0.3% +65%, fraud 0.1% +35%, Home Credit 1% +27% (5/5 each) — but **Criteo 1:10,000 −13.5% (2/5)**, so it fails the "≥3/5 in every cell" gate. Against the *default* LeadX engine it is only +2% pooled (12/20): a clear win at fraud 0.3%, losses at fraud 0.1% and Home Credit 1%. Gives up build-once reuse. Not in the package — the engine code lives on a development branch ([§8i–8l](DESIGN_NOTES.md)) |
-| Fully labeled extreme imbalance (supervised) | Usually no at 1:338 and 1:1,000; preliminary crossover at 1:10,000 (see reports) |
-| Scoring a *future* window (weekly fraud queues) | ⚠️ **Measured once** — LeadX doesn't collapse across a time boundary and degrades less than an *untuned* XGBoost at 1:1,000 (+27 pp, 5/6 folds), but a linear PU baseline is equally drift-robust; one dataset, high variance ([`TEMPORAL_FRAUD_REPORT.md`](outputs/TEMPORAL_FRAUD_REPORT.md)) |
-| Need a model that deploys as plain lookup tables | Yes — scoring is bucket lookup (rpforest adds a tree traversal) |
+| Fraud investigation and rare-event discovery | Rank an unlabeled population using confirmed cases. |
+| Repeated searches or target definitions over one feature space | A reusable backbone and inexpensive task-head construction. |
+| Large-scale, memory-constrained review queues | Chunked scoring and top-k retrieval. |
+| Existing supervised classifier | A candidate-generation stage before re-ranking. |
+| High-cardinality categorical features | MinHash locality without a large one-hot feature matrix. |
 
-## Where it fits — proven vs. hypothesis
+## Benchmarks and evidence
 
-**Proven (raw-CSV backed):**
-- **Build once, reuse cheaply.** Hash a 10M-row population once, then each new
-  labeling is a ~0.04s task head — no retraining
-  ([`SCALE_VALIDATION_REPORT.md`](outputs/SCALE_VALIDATION_REPORT.md)).
-- **Deploys as plain lookup tables** (no model server); the lift score is
-  imbalance-invariant by construction (the class prior never enters the formula).
-- The reuse win is **speed/architecture, not accuracy** — a frozen backbone sits
-  at *parity* with linear PU, not ahead of it.
+- **Reuse and scale:** 10M-row backbone and streaming results above demonstrate the architecture's practical advantages.
+- **Rare-event accuracy:** Against tuned XGBoost-PU, standard LeadX achieved +20% to +45% median PR-AUC on IEEE fraud (0.1–0.3%) and Home Credit (1%) across five draws per setting, but lost on Criteo 1:10,000 (−10.3%). Strong linear PU is also competitive.
+- **Categorical features:** MinHash improved PR-AUC by 56% and Recall@0.5% by 37% versus one-hot on one IEEE fraud setting (5/5 paired draws).
+- **Complementarity:** In exploratory work, the cascade and ensembles improved recall against untuned XGBoost in some ultra-rare regimes. These are useful starting points, not claims of superiority over tuned models.
 
-**Retracted in v0.5 — "trees collapse at 1:10,000":**
-- v0.2 reported that at ~1:10,000 in PU mode (Criteo 10M) LeadX beat XGBoost-PU
-  +325% PR-AUC (9/9) and full-label XGBoost +240% (9/9). Both comparisons used a
-  **fixed, untuned XGBoost config** (300 trees, depth 6, balanced
-  `scale_pos_weight` ≈ 3,000+). It was XGBoost's config that collapsed, not tree
-  methods: choosing depth and class weight by 3-fold cross-validation on the
-  seeds — no test labels used — improves XGBoost-PU by **+326% on Criteo** and
-  +46% pooled across four rare-event cells (18/20).
-- Against that tuned XGBoost-PU, default LeadX **loses on Criteo 1:10,000**
-  (PR .0052 vs .0060, 0/5) while still winning on IEEE fraud 0.1–0.3% and Home
-  Credit 1%. The setups differ (4M vs 10M rows, 115 vs ~500 seeds), so this is
-  strong evidence against the old claim rather than an exact replication.
-- The experimental **learned-partition** variant above beats tuned XGBoost-PU
-  on three of four rare-event cells but still loses on Criteo 1:10,000, so it is
-  not released. See [§8j–8l of DESIGN_NOTES](DESIGN_NOTES.md) and
-  [`learned_engine_vs_tuned_xgb_raw.csv`](outputs/learned_engine_vs_tuned_xgb_raw.csv).
+LeadX is designed for retrieval under label scarcity and efficient reuse, not as a universal replacement for supervised learning. In a fully labeled moderate-imbalance setting, tuned boosting generally performs better. The strongest frozen-backbone result is speed rather than an accuracy advantage.
 
-## What's inside
+### Evidence and further reading
 
-- **Two code-generation engines**: global hyperplanes with tie-aware median
-  thresholds (SimHash-style, single matmul) and `engine="rpforest"` — a
-  balanced random-projection-tree forest (per-node random direction + local
-  median split; approximately equal-mass buckets on the fit sample). Numeric
-  and categorical are hashed by whichever engine fits and their bucket codes are
-  concatenated — the scorer is engine-agnostic, so features of any type compose.
-- **Categorical handling** (`cat_engine="minhash"`): MinHash gives Jaccard
-  locality over `{column=value}` tokens — arbitrary cardinality, no one-hot
-  blow-up, ID-like integers treated as tokens instead of z-scored. On IEEE
-  fraud (PU, 1:1,000, 5 paired draws) it beat the one-hot encoder **+56% PR-AUC
-  / +37% Recall@0.5%, 5/5 draws** — and one-hot was *hurting* vs numeric-only
-  (0/5). Preliminary (one dataset). Default `"onehot"` is unchanged.
-- **Lift scoring** with hierarchical shrinkage (`hier_depths`): sparse deep
-  buckets inherit evidence from their prefix ancestors — helps most when
-  seeds number in the tens.
-- **Reusable backbone**: population hashed once; per-task cost is a group-by.
-  Background statistics are memoized per configuration.
-- **Auto-tuner**: one hash at max resolution evaluates the whole
-  (bits x tables x scoring) grid via prefix masking, cross-fitted to avoid
-  OOF leakage; evaluates both engines and picks per dataset.
-- **207 tests**, benchmark provenance (SHA-256 checksums, versions, git state)
-  on every artifact.
-
-## Benchmarks and evidence policy
-
-All numbers live in [`outputs/`](outputs/README.md) with raw CSVs.
-
-> **Caveat on every XGBoost comparison before v0.5:** the combiner,
-> complementarity, temporal and Criteo-ultra reports all used the same fixed
-> XGBoost config (300 trees, depth 6, balanced `scale_pos_weight`). At ultra
-> imbalance that config collapses (see the retraction above), so gains over
-> XGBoost reported in those files are **upper bounds** until re-run against a
-> tuned XGBoost.
+Earlier v0.2 headline XGBoost comparisons were revised after tuning the baseline in v0.5. The earlier +325% claim is superseded; learned partitions also remain experimental. The underlying reports and raw results are retained for comparison.
 
 - [`COMBINER_REPORT.md`](outputs/COMBINER_REPORT.md) — how to spend one review
   budget across LeadX + XGBoost: a **cascade** (LeadX shortlists, XGBoost
@@ -297,7 +212,7 @@ All numbers live in [`outputs/`](outputs/README.md) with raw CSVs.
   MinHash categorical handling beats one-hot +56% (5/5) on IEEE fraud.
 
 - [`CRITEO_MULTISPLIT_GATE_REPORT.md`](outputs/CRITEO_MULTISPLIT_GATE_REPORT.md)
-  — newest Criteo gate: 5 fresh group splits, 50 paired observations, and a
+  — multi-split Criteo gate: 5 fresh group splits, 50 paired observations, and a
   Bagging-SVM baseline; PR accuracy parity, with an unconfirmed recall signal.
 - [`CRITEO_SUPERVISED_IMBALANCE_REPORT.md`](outputs/CRITEO_SUPERVISED_IMBALANCE_REPORT.md)
   — isolates imbalance from label scarcity by giving every model full labels;
@@ -316,32 +231,14 @@ All numbers live in [`outputs/`](outputs/README.md) with raw CSVs.
 - [`DESIGN_NOTES.md`](DESIGN_NOTES.md) — every idea that was measured and
   **rejected** (9 so far), with numbers.
 
-Known limits, stated plainly: Criteo now has multi-split validation but no
-independent-dataset confirmation; the Bagging-SVM paper structure is compared
-with fixed C, but exact reference/modern PU implementations are not; fully
-labeled tuned gradient boosting still wins when labels are abundant; rare-event
-accuracy and frozen-backbone reuse are proven **separately**, not together;
-XGBoost comparisons before v0.5 used an untuned config that collapses at ultra
-imbalance, and default LeadX loses to tuned XGBoost-PU on Criteo 1:10,000.
+## Documentation
 
-## Roadmap (v0.2)
-
-1. **Ultra-imbalance PU niche** — the v0.2 "beats XGBoost 9/9" result is
-   **retracted** (untuned XGBoost). v0.5: learned partitions beat tuned
-   XGBoost-PU on 3 of 4 rare/ultra cells but lose on Criteo (failed the shipping
-   gate); next is more draws on the small cells, where 5 reps proved too noisy,
-   and re-running the combiner/temporal reports against
-   tuned XGBoost. Still needed: a specialised PU baseline (not just naive
-   unlabeled-as-negative).
-2. Frozen-geometry accuracy: contrast weighting at scoring time
-   (per-table task weights) and retrieve-then-rerank on backbone candidates.
-3. Categorical handling via MinHash — **done** (`cat_engine="minhash"`),
-   validated on one dataset; needs a second dataset + backbone-reuse integration.
-4. English documentation.
-5. XGBoost-shaped `LeadXClassifier` — **done** (v0.3–v0.4): `fit(X, y)` PU
-   semantics, pandas/numpy/pyarrow input, `eval_set` for temporal selection,
-   `sample_weight`, all-numeric fallback, richer metrics, sklearn compat.
+- [Thai documentation](README.th.md) – API, options, architecture and examples.
+- [Design notes](DESIGN_NOTES.md) – research history, including measured and rejected approaches.
+- [Benchmark index and raw artifacts](outputs/README.md) – detailed evidence, including baseline limitations.
 
 ## License & acknowledgments
 
 MIT. See [ACKNOWLEDGMENTS.md](ACKNOWLEDGMENTS.md).
+
+Created by **Ponpiboon Satangput**.
